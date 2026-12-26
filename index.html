@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Мой Mini App</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    body {
+      font-family: sans-serif;
+      text-align: center;
+      padding: 40px 20px;
+      background: var(--tg-theme-bg-color, white);
+      color: var(--tg-theme-text-color, black);
+    }
+    button { font-size: 18px; padding: 12px 24px; border-radius: 12px; border: 0; }
+  </style>
+</head>
+<body>
+  <h1>Привет! 👋</h1>
+  <p id="count">Нажато: 0</p>
+  <button onclick="add()">Нажми меня</button>
+
+  <script>
+    Telegram.WebApp.ready();
+    let n = 0;
+    function add() {
+      n = n + 1;
+      document.getElementById("count").textContent = "Нажато: " + n;
+    }
+  </script>
+</body>
+</html>
