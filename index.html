@@ -1,33 +1,155 @@
 <!DOCTYPE html>
 <html lang="ru">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Мой Mini App</title>
-  <script src="https://telegram.org/js/telegram-web-app.js"></script>
-  <style>
-    body {
-      font-family: sans-serif;
-      text-align: center;
-      padding: 40px 20px;
-      background: var(--tg-theme-bg-color, white);
-      color: var(--tg-theme-text-color, black);
-    }
-    button { font-size: 18px; padding: 12px 24px; border-radius: 12px; border: 0; }
-  </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Мои траты</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root { --bg: var(--tg-theme-bg-color, #f3f7f5); --fg: var(--tg-theme-text-color, #14302a); --accent: #1f9d74; }
+  body { font-family: system-ui, sans-serif; background: var(--bg); color: var(--fg); margin: 0 auto; padding: 20px; max-width: 520px; line-height: 1.4; }
+  label, button { display: block; width: 100%; box-sizing: border-box; padding: 13px; margin-bottom: 8px; border-radius: 10px; border: 1px solid var(--accent); text-align: center; font: inherit; cursor: pointer; }
+  label { background: var(--accent); color: white; }
+  button { background: none; color: inherit; }
+  input { position: absolute; opacity: 0; width: 1px; }
+  .total { font-size: 40px; font-weight: 700; margin: 0; }
+  .row { display: flex; justify-content: space-between; gap: 12px; margin-top: 12px; }
+  .bar { height: 8px; border-radius: 4px; background: var(--accent); margin-top: 4px; }
+  li { margin-bottom: 8px; }
+</style>
 </head>
 <body>
-  <h1>Привет! 👋</h1>
-  <p id="count">Нажато: 0</p>
-  <button onclick="add()">Нажми меня</button>
+<h1>Мои траты</h1>
+<p>Скачайте в банке выписку в формате CSV и выберите её здесь. Можно сразу несколько файлов из разных банков. Файлы не отправляются в интернет.</p>
+<label>Выбрать выписки<input type="file" id="file" accept=".csv,.txt" multiple></label>
+<button id="demo">Показать пример</button>
+<div id="out" aria-live="polite"></div>
 
-  <script>
-    Telegram.WebApp.ready();
-    let n = 0;
-    function add() {
-      n = n + 1;
-      document.getElementById("count").textContent = "Нажато: " + n;
-    }
-  </script>
+<script>
+if (window.Telegram) { Telegram.WebApp.ready(); Telegram.WebApp.expand(); }
+
+const CATS = {
+  "Продукты": /rewe|edeka|aldi|lidl|penny|netto|kaufland|пят[её]рочка|магнит|перекр[её]сток/i,
+  "Кафе и доставка": /lieferando|wolt|uber ?eats|mcdonald|burger|starbucks|restaurant|cafe|café|кафе|ресторан|доставк/i,
+  "Подписки": /netflix|spotify|apple\.com|youtube|disney|prime|icloud|chatgpt|openai|подписк/i,
+  "Транспорт": /db vertrieb|deutsche bahn|rmv|uber|bolt|shell|aral|tankstelle|такси|метро/i,
+  "Покупки": /amazon|zalando|h&m|zara|dm[- ]|rossmann|ikea|ozon|wildberries/i,
+  "Жильё и связь": /miete|strom|vodafone|telekom|o2|аренда|жкх/i,
+  "Переводы": /umbuchung|eigene|sparen|между своими/i
+};
+const TIPS = {
+  "Продукты": "Составляйте список перед походом в магазин и берите собственные марки.",
+  "Кафе и доставка": "Замените часть заказов домашней едой: это самая гибкая статья расходов.",
+  "Подписки": "Отмените то, чем не пользовались в последний месяц.",
+  "Транспорт": "Сравните разовые поездки и такси с ценой проездного.",
+  "Покупки": "Откладывайте необязательную покупку на пару дней.",
+  "Другое": "Посмотрите крупные получатели ниже: что из этого можно сократить?"
+};
+
+// Разбор CSV с учётом кавычек
+function parseCSV(text) {
+  const first = text.split("\n").slice(0, 20).join("\n");
+  const d = [";", "\t", ","].sort((a, b) => first.split(b).length - first.split(a).length)[0];
+  const rows = [[]]; let cell = "", quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"') { if (quoted && text[i + 1] === '"') { cell += c; i++; } else quoted = !quoted; }
+    else if (!quoted && (c === d || c === "\n")) { rows.at(-1).push(cell.trim()); cell = ""; if (c === "\n") rows.push([]); }
+    else if (c !== "\r") cell += c;
+  }
+  rows.at(-1).push(cell.trim());
+  return rows;
+}
+
+function toNumber(s) {
+  s = String(s || "").replace(/[^\d,.\-]/g, "");
+  if (s.lastIndexOf(",") > s.lastIndexOf(".")) s = s.replace(/\./g, "").replace(",", ".");
+  else s = s.replace(/,/g, "");
+  return parseFloat(s) || 0;
+}
+
+function extract(text) {
+  const rows = parseCSV(text);
+  const amountRe = /betrag|amount|сумма|^umsatz|^soll|debit|расход/i;
+  const h = rows.findIndex(r => r.length > 2 && r.some(c => amountRe.test(c)));
+  if (h < 0) return null;
+  const a = rows[h].findIndex(c => amountRe.test(c));
+  const expenseColumn = /^soll|debit|расход/i.test(rows[h][a]);
+  const textCols = rows[h].map((c, i) => /verwendung|empfänger|zahlungsempf|beg(ü|ue)nstigt|payee|description|merchant|buchungstext|name|описание|назначение|категория/i.test(c) ? i : -1).filter(i => i >= 0);
+  const items = rows.slice(h + 1).map(r => ({
+    sum: toNumber(r[a]),
+    name: textCols.map(i => r[i]).filter(Boolean).join(" ")
+  })).filter(x => x.sum);
+  const signed = items.some(x => x.sum < 0);
+  return items.filter(x => expenseColumn || !signed || x.sum < 0).map(x => ({ sum: Math.abs(x.sum), name: x.name || "Без описания" }));
+}
+
+const money = n => n.toLocaleString("ru-RU", { maximumFractionDigits: 2 });
+
+function add(parent, tag, text, cls) {
+  const el = document.createElement(tag);
+  el.textContent = text || "";
+  if (cls) el.className = cls;
+  parent.append(el);
+  return el;
+}
+
+function show(items, note) {
+  const out = document.getElementById("out");
+  out.textContent = "";
+  if (note) add(out, "p", note);
+  const cats = {}, places = {};
+  let total = 0;
+  for (const x of items) {
+    const cat = Object.keys(CATS).find(k => CATS[k].test(x.name)) || "Другое";
+    if (cat === "Переводы") continue;
+    total += x.sum;
+    cats[cat] = (cats[cat] || 0) + x.sum;
+    const key = x.name.slice(0, 40);
+    places[key] = (places[key] || 0) + x.sum;
+  }
+  if (!total) { add(out, "p", "Расходов не найдено. Проверьте, что это CSV-выписка с колонкой суммы."); return; }
+  const sorted = Object.entries(cats).sort((a, b) => b[1] - a[1]);
+
+  add(out, "h2", "Всего потрачено");
+  add(out, "p", money(total), "total");
+  for (const [cat, sum] of sorted) {
+    const row = add(out, "div", "", "row");
+    add(row, "span", cat);
+    add(row, "b", money(sum));
+    add(out, "div", "", "bar").style.width = (sum / total * 100) + "%";
+  }
+
+  add(out, "h2", "Где можно сэкономить");
+  const list = add(out, "ul");
+  sorted.filter(([cat]) => TIPS[cat]).slice(0, 3).forEach(([cat, sum]) =>
+    add(list, "li", `${cat}: ${TIPS[cat]} Если сократить на 15%, останется ещё ${money(sum * 0.15)}.`));
+
+  add(out, "h2", "Куда ушло больше всего");
+  Object.entries(places).sort((a, b) => b[1] - a[1]).slice(0, 5).forEach(([name, sum]) => {
+    const row = add(out, "div", "", "row");
+    add(row, "span", name);
+    add(row, "b", money(sum));
+  });
+}
+
+document.getElementById("file").onchange = async e => {
+  let all = [], bad = [];
+  for (const f of e.target.files) {
+    const buf = await f.arrayBuffer();
+    let text = new TextDecoder("utf-8").decode(buf);
+    if (text.includes("\uFFFD")) text = new TextDecoder("windows-1252").decode(buf);
+    if (/Ð|Ñ/.test(text) === false && /[À-ÿ]{4,}/.test(text)) text = new TextDecoder("windows-1251").decode(buf);
+    const items = extract(text);
+    if (items) all = all.concat(items); else bad.push(f.name);
+  }
+  show(all, bad.length ? "Не получилось прочитать: " + bad.join(", ") : "");
+};
+
+document.getElementById("demo").onclick = () => show([
+  { name: "REWE", sum: 214 }, { name: "Lieferando", sum: 138 }, { name: "Netflix", sum: 14 },
+  { name: "Spotify", sum: 11 }, { name: "Amazon", sum: 96 }, { name: "Deutsche Bahn", sum: 63 }
+], "Это пример, не ваши данные.");
+</script>
 </body>
 </html>
